@@ -41,6 +41,17 @@ type
   TFileAttr  = (faDirectory, faReadOnly, faHidden, faSymLink, faSysFile);
   TFileAttrs = set of TFileAttr;
 
+  { One directory entry, as a self-contained value.  A TFileSearch keeps a
+    single one of these as its cursor and refreshes it on each Next; copying
+    it out (into a `for .. in` loop variable, say) captures that entry
+    independently of where the search advances to afterwards. }
+  TFileEntry = record
+    Name: string;      { entry name only, no directory part }
+    Size: Int64;       { size in bytes (0 for directories) }
+    Time: Int64;       { mtime, Unix epoch seconds (as FileAge) }
+    Attr: TFileAttrs;
+  end;
+
   { TFileSearch — iterate the entries of one directory matching a glob.
 
     The pattern's final path segment is the glob mask ('*' and '?' are the
@@ -53,28 +64,43 @@ type
     with it — e.g. [faDirectory] yields sub-directories only. }
   TFileSearch = class
   private
-    FCursor: Pointer;      { opaque DIR*; nil once the search is exhausted }
+    FHandle: Pointer;      { opaque DIR*; nil once the search is exhausted }
     FDir:    string;       { directory being scanned (never empty; '.' default) }
     FMask:   string;       { glob applied to each entry's name }
     FFilter: TFileAttrs;
-    FName:   string;
-    FSize:   Int64;
-    FTime:   Int64;
-    FAttr:   TFileAttrs;
+    FEntry:  TFileEntry;   { the cursor: the current entry that Current and the
+                             scalar Name/Size/Time/Attr views all read from }
     procedure InitSearch(const APattern: string);
+    function  GetName: string;
+    function  GetSize: Int64;
+    function  GetTime: Int64;
+    function  GetAttr: TFileAttrs;
+    function  GetCurrent: TFileEntry;
   public
     constructor Create(const APattern: string); overload;
     constructor Create(const APattern: string; AFilter: TFileAttrs); overload;
     destructor Destroy; override;
 
-    { Advance to the next matching entry.  Returns True and populates Name/
-      Size/Time/Attr, or False when the directory is exhausted. }
+    { Advance to the next matching entry.  Returns True and refreshes the
+      cursor (Current / Name / Size / Time / Attr), or False when the
+      directory is exhausted. }
     function Next: Boolean;
 
-    property Name: string     read FName;   { entry name only, no directory part }
-    property Size: Int64      read FSize;   { size in bytes (0 for directories) }
-    property Time: Int64      read FTime;   { mtime, Unix epoch seconds (as FileAge) }
-    property Attr: TFileAttrs read FAttr;
+    { Enumerator protocol so `for E in TFileSearch.Create(...)` works: the
+      search is its own single-pass enumerator.  MoveNext is Next under
+      another name; Current is the cursor entry. }
+    function GetEnumerator: TFileSearch;
+    function MoveNext: Boolean;
+
+    { The whole current entry as a copyable value — the `for .. in` element. }
+    property Current: TFileEntry read GetCurrent;
+
+    { Scalar views of the cursor, for the classic `while S.Next do ... S.Name`
+      style.  All read-only; each delegates to the current entry. }
+    property Name: string     read GetName;   { entry name only, no directory part }
+    property Size: Int64      read GetSize;   { size in bytes (0 for directories) }
+    property Time: Int64      read GetTime;   { mtime, Unix epoch seconds (as FileAge) }
+    property Attr: TFileAttrs read GetAttr;
   end;
 
 implementation
@@ -163,7 +189,7 @@ begin
   if FMask = '' then
     FMask := '*';                             { trailing '/' -> match everything }
 
-  FCursor := _DirOpen(Pointer(FDir));         { nil on failure -> Next returns False }
+  FHandle := _DirOpen(Pointer(FDir));         { nil on failure -> Next returns False }
 end;
 
 constructor TFileSearch.Create(const APattern: string);
@@ -180,10 +206,10 @@ end;
 
 destructor TFileSearch.Destroy;
 begin
-  if FCursor <> nil then
+  if FHandle <> nil then
   begin
-    _DirClose(FCursor);
-    FCursor := nil;
+    _DirClose(FHandle);
+    FHandle := nil;
   end;
   inherited Destroy();
 end;
@@ -195,15 +221,16 @@ var
   FullPath: string;
   A:        Integer;
   Sz, Mt:   Int64;
+  Attrs:    TFileAttrs;
 begin
-  if FCursor = nil then
+  if FHandle = nil then
   begin
     Result := False; Exit;
   end;
 
   while True do
   begin
-    NamePtr := _DirNextName(FCursor);
+    NamePtr := _DirNextName(FHandle);
     if NamePtr = nil then
     begin
       Result := False; Exit;                  { stream exhausted }
@@ -215,33 +242,70 @@ begin
     if not GlobMatch(FMask, Nm) then
       Continue;
 
-    { Build FAttr with set union rather than Include(): the native backend
-      miscompiles Include() applied directly to a set-typed field, whereas
-      "field := field + [elem]" lowers correctly on both native and QBE. }
-    FAttr := NO_ATTRS;
-    FSize := 0;
-    FTime := 0;
+    { Accumulate the attribute set in a LOCAL, then store it into the cursor
+      once below: the native backend miscompiles set mutation applied to a
+      set-typed field, whereas "local := local + [elem]" (and a single whole-
+      set store) lowers correctly on both native and QBE. }
+    FEntry.Name := Nm;
+    FEntry.Size := 0;
+    FEntry.Time := 0;
+    Attrs := NO_ATTRS;
     FullPath := FDir + '/' + Nm;
     if _StatEntry(Pointer(FullPath), Sz, Mt, A) <> 0 then
     begin
-      FSize := Sz;
-      FTime := Mt;
-      if (A and ATTR_DIRECTORY) <> 0 then FAttr := FAttr + [faDirectory];
-      if (A and ATTR_READONLY)  <> 0 then FAttr := FAttr + [faReadOnly];
-      if (A and ATTR_SYMLINK)   <> 0 then FAttr := FAttr + [faSymLink];
-      if (A and ATTR_SYSFILE)   <> 0 then FAttr := FAttr + [faSysFile];
+      FEntry.Size := Sz;
+      FEntry.Time := Mt;
+      if (A and ATTR_DIRECTORY) <> 0 then Attrs := Attrs + [faDirectory];
+      if (A and ATTR_READONLY)  <> 0 then Attrs := Attrs + [faReadOnly];
+      if (A and ATTR_SYMLINK)   <> 0 then Attrs := Attrs + [faSymLink];
+      if (A and ATTR_SYSFILE)   <> 0 then Attrs := Attrs + [faSysFile];
     end;
     if (Length(Nm) > 0) and (Nm[0] = BYTE_DOT) then
-      FAttr := FAttr + [faHidden];
+      Attrs := Attrs + [faHidden];
 
     { Apply the attribute filter: empty = accept all, else require overlap. }
-    if (FFilter <> NO_ATTRS) and ((FAttr * FFilter) = NO_ATTRS) then
+    if (FFilter <> NO_ATTRS) and ((Attrs * FFilter) = NO_ATTRS) then
       Continue;
 
-    FName  := Nm;
+    FEntry.Attr := Attrs;
     Result := True;
     Exit;
   end;
+end;
+
+function TFileSearch.GetName: string;
+begin
+  Result := FEntry.Name;
+end;
+
+function TFileSearch.GetSize: Int64;
+begin
+  Result := FEntry.Size;
+end;
+
+function TFileSearch.GetTime: Int64;
+begin
+  Result := FEntry.Time;
+end;
+
+function TFileSearch.GetAttr: TFileAttrs;
+begin
+  Result := FEntry.Attr;
+end;
+
+function TFileSearch.GetCurrent: TFileEntry;
+begin
+  Result := FEntry;
+end;
+
+function TFileSearch.GetEnumerator: TFileSearch;
+begin
+  Result := Self;
+end;
+
+function TFileSearch.MoveNext: Boolean;
+begin
+  Result := Next();
 end;
 
 end.
