@@ -60,7 +60,7 @@ type
     function DirNext(Cursor: Pointer): Pointer; override;
     procedure DirClose(Cursor: Pointer); override;
     function StatEntry(Path: Pointer; out ASize, AMtime: Int64;
-      out AMode: Integer): Boolean; override;
+      out AAttr: Integer): Boolean; override;
 
     { OS utilities }
     function GetTempDir: string; override;
@@ -181,6 +181,7 @@ function  libc_lseek(Fd: Integer; Offset: Int64; Whence: Integer): Int64;   exte
 function  libc_close(Fd: Integer): Integer;                                  external name 'close';
 function  libc_fstat(Fd: Integer; Buf: Pointer): Integer;                   external name 'fstat';
 function  libc_stat(Path: PChar; Buf: Pointer): Integer;                    external name 'stat';
+function  libc_lstat(Path: PChar; Buf: Pointer): Integer;                   external name 'lstat';
 function  libc_mkdir(Path: PChar; Mode: Integer): Integer;                   external name 'mkdir';
 function  libc_rmdir(Path: PChar): Integer;                                  external name 'rmdir';
 function  libc_opendir(Path: PChar): Pointer;                                external name 'opendir';
@@ -619,15 +620,63 @@ begin
 end;
 
 function TRtlPlatformPosix.StatEntry(Path: Pointer; out ASize, AMtime: Int64;
-  out AMode: Integer): Boolean;
+  out AAttr: Integer): Boolean;
+{ Returns the normalised, platform-independent attribute mask TFileSearch
+  consumes (see the base-class contract): $1 directory, $2 read-only,
+  $4 symlink, $8 "system"/special (FIFO, socket, char/block device).  The
+  S_IF* type bits and S_IWUSR below are standard and identical across every
+  POSIX target, so they are spelled literally here rather than via the layout. }
+const
+  S_IWUSR  = $80;     { owner write bit }
+  S_IFLNK  = $A000;   { symlink }
+  S_IFREG  = $8000;   { regular file }
+  ATTR_DIRECTORY = $1;
+  ATTR_READONLY  = $2;
+  ATTR_SYMLINK   = $4;
+  ATTR_SYSFILE   = $8;
 var
-  St: TStatBuf;
+  LSt, St: TStatBuf;
+  Mode, T: Integer;
 begin
-  ASize := 0; AMtime := 0; AMode := 0;
-  if libc_stat(StrData(Path), @St) <> 0 then begin Result := False; Exit end;
-  ASize  := GPlatformLayout.StatSize(@St);
-  AMtime := GPlatformLayout.StatMtime(@St);
-  AMode  := GPlatformLayout.StatMode(@St);
+  ASize := 0; AMtime := 0; AAttr := 0;
+  { lstat first: it does NOT follow a final symlink, so the link itself is
+    visible.  For a non-link lstat == stat, so this is the only syscall. }
+  if libc_lstat(StrData(Path), @LSt) <> 0 then begin Result := False; Exit end;
+
+  if (GPlatformLayout.StatMode(@LSt) and GPlatformLayout.S_IFMT()) = S_IFLNK then
+  begin
+    AAttr := AAttr or ATTR_SYMLINK;
+    { Follow to the target for the type/size/mtime we report; a dangling link
+      keeps the lstat values and is still surfaced as a symlink. }
+    if libc_stat(StrData(Path), @St) = 0 then
+    begin
+      Mode   := GPlatformLayout.StatMode(@St);
+      ASize  := GPlatformLayout.StatSize(@St);
+      AMtime := GPlatformLayout.StatMtime(@St);
+    end
+    else
+    begin
+      Mode   := GPlatformLayout.StatMode(@LSt);
+      ASize  := GPlatformLayout.StatSize(@LSt);
+      AMtime := GPlatformLayout.StatMtime(@LSt);
+    end;
+  end
+  else
+  begin
+    Mode   := GPlatformLayout.StatMode(@LSt);
+    ASize  := GPlatformLayout.StatSize(@LSt);
+    AMtime := GPlatformLayout.StatMtime(@LSt);
+  end;
+
+  T := Mode and GPlatformLayout.S_IFMT();
+  if T = GPlatformLayout.S_IFDIR() then
+    AAttr := AAttr or ATTR_DIRECTORY
+  else if (T <> S_IFREG) and (T <> S_IFLNK) then
+    { anything that is neither a regular file, a directory nor a symlink is a
+      FIFO, socket or device node -- POSIX's "special"/system file. }
+    AAttr := AAttr or ATTR_SYSFILE;
+  if (Mode and S_IWUSR) = 0 then
+    AAttr := AAttr or ATTR_READONLY;
   Result := True;
 end;
 
@@ -1430,21 +1479,12 @@ end;
 
 function _StatEntry(Path: Pointer; out ASize, AMtime: Int64;
   out AAttr: Integer): Integer;
-var
-  Mode: Integer;
 begin
-  AAttr := 0;
-  if not GRtlPlatform.StatEntry(Path, ASize, AMtime, Mode) then
-  begin
-    Result := 0; Exit;
-  end;
-  if (Mode and GPlatformLayout.S_IFMT()) = GPlatformLayout.S_IFDIR() then
-    AAttr := AAttr or $1;
-  { S_IWUSR ($80) is the owner write bit and is identical across every POSIX
-    target; no owner write => report read-only. }
-  if (Mode and $80) = 0 then
-    AAttr := AAttr or $2;
-  Result := 1;
+  { StatEntry now yields the normalised attribute mask directly. }
+  if GRtlPlatform.StatEntry(Path, ASize, AMtime, AAttr) then
+    Result := 1
+  else
+    Result := 0;
 end;
 
 function _TimeNow: Int64;

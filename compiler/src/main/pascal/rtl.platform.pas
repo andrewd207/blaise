@@ -51,10 +51,13 @@ type
     function DirNext(Cursor: Pointer): Pointer; virtual; abstract;
     procedure DirClose(Cursor: Pointer); virtual; abstract;
 
-    { StatEntry — stat APath and return the three fields TFileSearch needs in
-      a single syscall.  Returns False if the path could not be stat'd. }
+    { StatEntry — stat APath and return the size, mtime and a normalised,
+      platform-independent attribute mask AAttr that TFileSearch consumes:
+        $1 directory   $2 read-only   $4 symlink   $8 system/special
+      (POSIX maps $8 to FIFOs, sockets and device nodes; a future Windows port
+      maps it to FILE_ATTRIBUTE_SYSTEM).  Returns False if APath is unreadable. }
     function StatEntry(Path: Pointer; out ASize, AMtime: Int64;
-      out AMode: Integer): Boolean; virtual; abstract;
+      out AAttr: Integer): Boolean; virtual; abstract;
 
     { OS utilities }
     function GetTempDir: string; virtual; abstract;

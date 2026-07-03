@@ -65,6 +65,9 @@ function fstat(Fd: Integer; Buf: Pointer): Integer;
   fstatat(AT_FDCWD, path, buf, 0).  This wrapper sets up that call so the bare
   `stat` symbol posix imports still resolves. }
 function stat(Path: PChar; Buf: Pointer): Integer;
+{ lstat(2): like stat but does NOT follow a final symlink; expressed via
+  fstatat(AT_FDCWD, path, buf, AT_SYMLINK_NOFOLLOW). }
+function lstat(Path: PChar; Buf: Pointer): Integer;
 { getdirentries(2), ino64: fills Buf with packed struct dirent records (d_reclen,
   a u16, at byte 16; d_name at byte 24), returns bytes read, 0 at end, -errno on
   error.  Basep may be nil.  runtime.libc.freebsd's readdir walks this buffer. }
@@ -304,6 +307,20 @@ asm
     jae  .Lok_stat
     negq %rax
 .Lok_stat:
+    ret
+end;
+function lstat(Path: PChar; Buf: Pointer): Integer;
+  assembler; nostackframe;
+asm
+    movq %rsi, %rdx          { buf   -> arg3 }
+    movq %rdi, %rsi          { path  -> arg2 }
+    movq $-100, %rdi         { AT_FDCWD -> arg1 (dirfd) }
+    movq $0x200, %r10        { AT_SYMLINK_NOFOLLOW -> arg4 }
+    movq $552, %rax          { SYS_fstatat (ino64) }
+    syscall
+    jae  .Lok_lstat
+    negq %rax
+.Lok_lstat:
     ret
 end;
 

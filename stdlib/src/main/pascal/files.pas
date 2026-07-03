@@ -32,10 +32,13 @@ unit Files;
 interface
 
 type
-  { A single normalised, platform-independent file attribute.  On POSIX
-    faDirectory/faReadOnly are derived from st_mode and faHidden from a
-    leading '.' in the name. }
-  TFileAttr  = (faDirectory, faReadOnly, faHidden);
+  { A single normalised, platform-independent file attribute.  On POSIX:
+    faDirectory/faReadOnly/faSymLink come from the entry's mode (faSymLink via
+    lstat, so a symlink is flagged even when it points at a directory);
+    faHidden from a leading '.' in the name; faSysFile marks a "special" file
+    -- a FIFO, socket or character/block device (matching FILE_ATTRIBUTE_SYSTEM
+    on a future Windows port). }
+  TFileAttr  = (faDirectory, faReadOnly, faHidden, faSymLink, faSysFile);
   TFileAttrs = set of TFileAttr;
 
   { TFileSearch — iterate the entries of one directory matching a glob.
@@ -90,6 +93,8 @@ const
   { Normalised attribute bits returned by _StatEntry.AAttr. }
   ATTR_DIRECTORY = $1;
   ATTR_READONLY  = $2;
+  ATTR_SYMLINK   = $4;
+  ATTR_SYSFILE   = $8;
   BYTE_SLASH = 47;   { '/' }
   BYTE_DOT   = 46;   { '.' }
   BYTE_STAR  = 42;   { '*' }
@@ -223,6 +228,8 @@ begin
       FTime := Mt;
       if (A and ATTR_DIRECTORY) <> 0 then FAttr := FAttr + [faDirectory];
       if (A and ATTR_READONLY)  <> 0 then FAttr := FAttr + [faReadOnly];
+      if (A and ATTR_SYMLINK)   <> 0 then FAttr := FAttr + [faSymLink];
+      if (A and ATTR_SYSFILE)   <> 0 then FAttr := FAttr + [faSysFile];
     end;
     if (Length(Nm) > 0) and (Nm[0] = BYTE_DOT) then
       FAttr := FAttr + [faHidden];

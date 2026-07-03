@@ -49,6 +49,9 @@ function lseek(Fd: Integer; Offset: Int64; Whence: Integer): Int64;
 { Filesystem. }
 function fstat(Fd: Integer; Buf: Pointer): Integer;
 function stat(Path: PChar; Buf: Pointer): Integer;
+{ lstat(2): like stat but does NOT follow a final symlink — fills Buf with the
+  link's own metadata, so callers can tell a symlink from its target. }
+function lstat(Path: PChar; Buf: Pointer): Integer;
 { getdents64(2): fills Dirp with packed struct linux_dirent64 records (d_name at
   byte 19; d_reclen, a u16, at byte 16), returns bytes read, 0 at end, -errno on
   error.  runtime.libc.linux's readdir walks the buffer this returns. }
@@ -124,6 +127,7 @@ const
   SYS_close         = 3;
   SYS_stat          = 4;
   SYS_fstat         = 5;
+  SYS_lstat         = 6;
   SYS_lseek         = 8;
   SYS_getdents64    = 217;
   SYS_mmap          = 9;
@@ -215,6 +219,13 @@ function stat(Path: PChar; Buf: Pointer): Integer;
   assembler; nostackframe;
 asm
     movq $4, %rax        { SYS_stat }
+    syscall
+    ret
+end;
+function lstat(Path: PChar; Buf: Pointer): Integer;
+  assembler; nostackframe;
+asm
+    movq $6, %rax        { SYS_lstat }
     syscall
     ret
 end;
