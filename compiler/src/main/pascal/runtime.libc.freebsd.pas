@@ -56,6 +56,16 @@ function execvp(File_: PChar; Argv: Pointer): Integer;
   via sysctl(hw.ncpu). }
 function sysconf(Name: Integer): Int64;
 
+{ opendir/readdir/closedir: the libc directory-stream contract rtl.platform.posix
+  imports via `external name`, implemented over the raw getdirentries syscall.
+  opendir opens the directory O_DIRECTORY and mmaps a small DIR buffer; readdir
+  returns a pointer to the next packed dirent (valid only until the next
+  readdir/closedir on the same stream), refilling via getdirentries as needed;
+  closedir closes the fd and unmaps.  Returns nil / -1 on error, matching libc. }
+function opendir(Path: PChar): Pointer;
+function readdir(Dirp: Pointer): Pointer;
+function closedir(Dirp: Pointer): Integer;
+
 implementation
 
 type
@@ -160,6 +170,81 @@ begin
   { No PATH search yet: execve the name directly (matches runtime.libc.linux —
     the RTL only execs explicit paths, e.g. system() builds "/bin/sh"). }
   Result := execve(File_, Argv, environ);
+end;
+
+const
+  O_RDONLY_FBSD    = 0;
+  O_DIRECTORY_FBSD = $20000;     { FreeBSD O_DIRECTORY }
+  PROT_RW_FBSD     = 3;          { PROT_READ or PROT_WRITE }
+  { The FreeBSD mmap wrapper (runtime.syscall.freebsd) translates the Linux
+    MAP_ANONYMOUS bit (0x20) to FreeBSD's MAP_ANON, so pass the Linux value. }
+  MAP_ANON_PRIV_FBSD = 34;       { MAP_PRIVATE(2) or MAP_ANONYMOUS(32) }
+  MAP_FAILED_FBSD    = -1;
+  DIR_BUFSZ_FBSD     = 4096;
+
+type
+  { DIR object: fd + getdirentries buffer + walk cursor, in one mmap. }
+  TDirStreamFBSD = record
+    Fd:     Int64;
+    BufPos: Int64;
+    BufLen: Int64;
+    Buf:    array[0..4095] of Byte;   { DIR_BUFSZ_FBSD bytes }
+  end;
+  PDirStreamFBSD = ^TDirStreamFBSD;
+
+function opendir(Path: PChar): Pointer;
+var
+  Fd: Integer;
+  P:  Pointer;
+  D:  PDirStreamFBSD;
+begin
+  Fd := open(Path, O_RDONLY_FBSD or O_DIRECTORY_FBSD, 0);
+  if Fd < 0 then Exit(nil);
+  P := mmap(nil, SizeOf(TDirStreamFBSD), PROT_RW_FBSD, MAP_ANON_PRIV_FBSD, -1, 0);
+  if (P = nil) or (PtrUInt(P) = PtrUInt(MAP_FAILED_FBSD)) then
+  begin
+    close(Fd);
+    Exit(nil);
+  end;
+  D := PDirStreamFBSD(P);
+  D^.Fd     := Fd;
+  D^.BufPos := 0;
+  D^.BufLen := 0;
+  Result := P;
+end;
+
+function readdir(Dirp: Pointer): Pointer;
+var
+  D:      PDirStreamFBSD;
+  Rec:    PChar;
+  RecLen: Integer;
+  R:      Int64;
+begin
+  D := PDirStreamFBSD(Dirp);
+  if D = nil then Exit(nil);
+  if D^.BufPos >= D^.BufLen then
+  begin
+    R := getdirentries(Integer(D^.Fd), @D^.Buf[0], DIR_BUFSZ_FBSD, nil);
+    if R <= 0 then Exit(nil);      { 0 = end of directory, <0 = error }
+    D^.BufLen := R;
+    D^.BufPos := 0;
+  end;
+  Rec := PChar(@D^.Buf[0]) + D^.BufPos;
+  { d_reclen is a little-endian u16 at byte 16 of struct dirent. }
+  RecLen := (Rec[16] and $FF) or ((Rec[17] and $FF) shl 8);
+  D^.BufPos := D^.BufPos + RecLen;
+  Result := Rec;
+end;
+
+function closedir(Dirp: Pointer): Integer;
+var
+  D: PDirStreamFBSD;
+begin
+  D := PDirStreamFBSD(Dirp);
+  if D = nil then Exit(-1);
+  close(Integer(D^.Fd));
+  munmap(Dirp, SizeOf(TDirStreamFBSD));
+  Result := 0;
 end;
 
 function sysconf(Name: Integer): Int64;

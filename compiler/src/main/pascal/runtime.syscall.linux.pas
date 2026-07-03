@@ -49,6 +49,10 @@ function lseek(Fd: Integer; Offset: Int64; Whence: Integer): Int64;
 { Filesystem. }
 function fstat(Fd: Integer; Buf: Pointer): Integer;
 function stat(Path: PChar; Buf: Pointer): Integer;
+{ getdents64(2): fills Dirp with packed struct linux_dirent64 records (d_name at
+  byte 19; d_reclen, a u16, at byte 16), returns bytes read, 0 at end, -errno on
+  error.  runtime.libc.linux's readdir walks the buffer this returns. }
+function getdents64(Fd: Integer; Dirp: Pointer; Count: Int64): Int64;
 function mkdir(Path: PChar; Mode: Integer): Integer;
 function rmdir(Path: PChar): Integer;
 function unlink(Path: PChar): Integer;
@@ -121,6 +125,7 @@ const
   SYS_stat          = 4;
   SYS_fstat         = 5;
   SYS_lseek         = 8;
+  SYS_getdents64    = 217;
   SYS_mmap          = 9;
   SYS_munmap        = 11;
   SYS_pipe          = 22;
@@ -169,6 +174,13 @@ function read(Fd: Integer; Buf: Pointer; Count: Int64): Int64;
   assembler; nostackframe;
 asm
     movq $0, %rax        { SYS_read }
+    syscall
+    ret
+end;
+function getdents64(Fd: Integer; Dirp: Pointer; Count: Int64): Int64;
+  assembler; nostackframe;
+asm
+    movq $217, %rax      { SYS_getdents64 }
     syscall
     ret
 end;

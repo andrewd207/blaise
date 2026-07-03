@@ -50,6 +50,7 @@ type
     function StatSize(Buf: Pointer):  Int64; override;
     function StatMtime(Buf: Pointer): Int64; override;
     function StatMode(Buf: Pointer):  Integer; override;
+    function DirentName(Ent: Pointer): PChar; override;
   end;
 
 implementation
@@ -60,6 +61,9 @@ const
   STAT_OFF_SIZE  = 48;   { st_size  (Int64)   }
   STAT_OFF_MTIME = 88;   { st_mtim.tv_sec (Int64) }
   STAT_SIZE      = 144;  { sizeof(struct stat) }
+  { glibc x86_64 struct dirent: d_ino(8) d_off(8) d_reclen(2) d_type(1) then
+    d_name — so d_name begins at byte 19. }
+  DIRENT_OFF_NAME = 19;
 
 function TPlatformLayoutLinuxX86_64.O_RDONLY: Integer; begin Result := 0;     end;
 function TPlatformLayoutLinuxX86_64.O_WRONLY: Integer; begin Result := 1;     end;
@@ -105,6 +109,11 @@ var
 begin
   P := Pointer(PChar(Buf) + STAT_OFF_MODE);
   Result := P^;
+end;
+
+function TPlatformLayoutLinuxX86_64.DirentName(Ent: Pointer): PChar;
+begin
+  Result := PChar(Ent) + DIRENT_OFF_NAME;
 end;
 
 { Assign GPlatformLayout to this target's layout, once.  Called both from this

@@ -41,6 +41,21 @@ type
     function GetCurrentDir: string; virtual; abstract;
     function SetCurrentDir(const APath: string): Boolean; virtual; abstract;
 
+    { Directory iteration — one active cursor per call, opaque to callers.
+      DirOpen returns an opaque handle (POSIX DIR*), nil on failure.
+      DirNext advances and returns an opaque entry pointer (POSIX dirent*),
+      nil once the stream is exhausted; that pointer is owned by the cursor
+      and is only valid until the next DirNext/DirClose call.  Read the
+      entry's name through GPlatformLayout.DirentName. }
+    function DirOpen(Path: Pointer): Pointer; virtual; abstract;
+    function DirNext(Cursor: Pointer): Pointer; virtual; abstract;
+    procedure DirClose(Cursor: Pointer); virtual; abstract;
+
+    { StatEntry — stat APath and return the three fields TFileSearch needs in
+      a single syscall.  Returns False if the path could not be stat'd. }
+    function StatEntry(Path: Pointer; out ASize, AMtime: Int64;
+      out AMode: Integer): Boolean; virtual; abstract;
+
     { OS utilities }
     function GetTempDir: string; virtual; abstract;
     function GetTempFileName(const ADir, APrefix: string): string; virtual; abstract;
@@ -146,6 +161,9 @@ type
     function StatSize(Buf: Pointer):  Int64; virtual; abstract;
     function StatMtime(Buf: Pointer): Int64; virtual; abstract;
     function StatMode(Buf: Pointer):  Integer; virtual; abstract;
+
+    { ---- struct dirent: only d_name is read; its offset varies per target ---- }
+    function DirentName(Ent: Pointer): PChar; virtual; abstract;
   end;
 
 var

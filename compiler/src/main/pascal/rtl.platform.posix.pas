@@ -55,6 +55,13 @@ type
     function GetCurrentDir: string; override;
     function SetCurrentDir(const APath: string): Boolean; override;
 
+    { Directory iteration }
+    function DirOpen(Path: Pointer): Pointer; override;
+    function DirNext(Cursor: Pointer): Pointer; override;
+    procedure DirClose(Cursor: Pointer); override;
+    function StatEntry(Path: Pointer; out ASize, AMtime: Int64;
+      out AMode: Integer): Boolean; override;
+
     { OS utilities }
     function GetTempDir: string; override;
     function GetTempFileName(const ADir, APrefix: string): string; override;
@@ -176,6 +183,9 @@ function  libc_fstat(Fd: Integer; Buf: Pointer): Integer;                   exte
 function  libc_stat(Path: PChar; Buf: Pointer): Integer;                    external name 'stat';
 function  libc_mkdir(Path: PChar; Mode: Integer): Integer;                   external name 'mkdir';
 function  libc_rmdir(Path: PChar): Integer;                                  external name 'rmdir';
+function  libc_opendir(Path: PChar): Pointer;                                external name 'opendir';
+function  libc_readdir(Dir: Pointer): Pointer;                               external name 'readdir';
+function  libc_closedir(Dir: Pointer): Integer;                              external name 'closedir';
 function  libc_unlink(Path: PChar): Integer;                                 external name 'unlink';
 function  libc_rename(OldPath, NewPath: PChar): Integer;                     external name 'rename';
 function  libc_getcwd(Buf: PChar; Size: Int64): PChar;                       external name 'getcwd';
@@ -257,6 +267,17 @@ function  _FdWrite(Fd: Integer; Buf: Pointer; Count: Integer): Integer;
 function  _FdSeek(Fd: Integer; Offset: Int64; Origin: Integer): Int64;
 function  _FdSize(Fd: Integer): Int64;
 procedure _FdClose(Fd: Integer);
+
+{ Directory iteration }
+function  _DirOpen(Path: Pointer): Pointer;
+function  _DirNextName(Cursor: Pointer): Pointer;
+procedure _DirClose(Cursor: Pointer);
+{ _StatEntry — stat Path and return a *normalized*, platform-independent
+  attribute mask in AAttr so callers never touch raw st_mode bits:
+    bit 0 ($1) = directory      bit 1 ($2) = read-only (no owner write bit)
+  Function result is 1 on success, 0 if the path could not be stat'd. }
+function  _StatEntry(Path: Pointer; out ASize, AMtime: Int64;
+  out AAttr: Integer): Integer;
 
 { Date/Time }
 function  _TimeNow: Int64;
@@ -576,6 +597,38 @@ end;
 function TRtlPlatformPosix.SetCurrentDir(const APath: string): Boolean;
 begin
   Result := libc_chdir(StrData(Pointer(APath))) = 0;
+end;
+
+function TRtlPlatformPosix.DirOpen(Path: Pointer): Pointer;
+begin
+  Result := libc_opendir(StrData(Path));
+end;
+
+function TRtlPlatformPosix.DirNext(Cursor: Pointer): Pointer;
+begin
+  { readdir returns nil both at end-of-stream and on error; the caller treats
+    nil uniformly as "no more entries".  The returned dirent* is owned by the
+    DIR stream and stays valid only until the next readdir/closedir. }
+  Result := libc_readdir(Cursor);
+end;
+
+procedure TRtlPlatformPosix.DirClose(Cursor: Pointer);
+begin
+  if Cursor <> nil then
+    libc_closedir(Cursor);
+end;
+
+function TRtlPlatformPosix.StatEntry(Path: Pointer; out ASize, AMtime: Int64;
+  out AMode: Integer): Boolean;
+var
+  St: TStatBuf;
+begin
+  ASize := 0; AMtime := 0; AMode := 0;
+  if libc_stat(StrData(Path), @St) <> 0 then begin Result := False; Exit end;
+  ASize  := GPlatformLayout.StatSize(@St);
+  AMtime := GPlatformLayout.StatMtime(@St);
+  AMode  := GPlatformLayout.StatMode(@St);
+  Result := True;
 end;
 
 { ================================================================== }
@@ -1351,6 +1404,47 @@ end;
 procedure _FdClose(Fd: Integer);
 begin
   GRtlPlatform.FdClose(Fd);
+end;
+
+function _DirOpen(Path: Pointer): Pointer;
+begin
+  Result := GRtlPlatform.DirOpen(Path);
+end;
+
+function _DirNextName(Cursor: Pointer): Pointer;
+var
+  Ent: Pointer;
+begin
+  { Advance the cursor and hand back a PChar into the entry's d_name.  The
+    dirent buffer is owned by the DIR stream, so the caller must copy the
+    name before the next _DirNextName/_DirClose.  nil = stream exhausted. }
+  Ent := GRtlPlatform.DirNext(Cursor);
+  if Ent = nil then begin Result := nil; Exit end;
+  Result := GPlatformLayout.DirentName(Ent);
+end;
+
+procedure _DirClose(Cursor: Pointer);
+begin
+  GRtlPlatform.DirClose(Cursor);
+end;
+
+function _StatEntry(Path: Pointer; out ASize, AMtime: Int64;
+  out AAttr: Integer): Integer;
+var
+  Mode: Integer;
+begin
+  AAttr := 0;
+  if not GRtlPlatform.StatEntry(Path, ASize, AMtime, Mode) then
+  begin
+    Result := 0; Exit;
+  end;
+  if (Mode and GPlatformLayout.S_IFMT()) = GPlatformLayout.S_IFDIR() then
+    AAttr := AAttr or $1;
+  { S_IWUSR ($80) is the owner write bit and is identical across every POSIX
+    target; no owner write => report read-only. }
+  if (Mode and $80) = 0 then
+    AAttr := AAttr or $2;
+  Result := 1;
 end;
 
 function _TimeNow: Int64;

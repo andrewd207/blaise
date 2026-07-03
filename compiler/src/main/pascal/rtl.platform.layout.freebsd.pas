@@ -60,6 +60,7 @@ type
     function StatSize(Buf: Pointer):  Int64; override;
     function StatMtime(Buf: Pointer): Int64; override;
     function StatMode(Buf: Pointer):  Integer; override;
+    function DirentName(Ent: Pointer): PChar; override;
   end;
 
 implementation
@@ -70,6 +71,9 @@ const
   STAT_OFF_MTIME = 64;   { st_mtim.tv_sec (Int64) }
   STAT_OFF_SIZE  = 112;  { st_size  (off_t, Int64) }
   STAT_SIZE      = 224;  { sizeof(struct stat) }
+  { FreeBSD 11+ struct dirent: d_fileno(8) d_off(8) d_reclen(2) d_type(1)
+    d_pad0(1) d_namlen(2) d_pad1(2) then d_name — d_name begins at byte 24. }
+  DIRENT_OFF_NAME = 24;
 
 function TPlatformLayoutFreeBSDX86_64.O_RDONLY: Integer; begin Result := 0;      end;
 function TPlatformLayoutFreeBSDX86_64.O_WRONLY: Integer; begin Result := 1;      end;
@@ -115,6 +119,11 @@ var
 begin
   P := Pointer(PChar(Buf) + STAT_OFF_MODE);
   Result := P^;
+end;
+
+function TPlatformLayoutFreeBSDX86_64.DirentName(Ent: Pointer): PChar;
+begin
+  Result := PChar(Ent) + DIRENT_OFF_NAME;
 end;
 
 { Assign GPlatformLayout to the FreeBSD layout, once.  Called from this unit's

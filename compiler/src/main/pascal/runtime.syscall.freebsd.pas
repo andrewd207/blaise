@@ -65,6 +65,10 @@ function fstat(Fd: Integer; Buf: Pointer): Integer;
   fstatat(AT_FDCWD, path, buf, 0).  This wrapper sets up that call so the bare
   `stat` symbol posix imports still resolves. }
 function stat(Path: PChar; Buf: Pointer): Integer;
+{ getdirentries(2), ino64: fills Buf with packed struct dirent records (d_reclen,
+  a u16, at byte 16; d_name at byte 24), returns bytes read, 0 at end, -errno on
+  error.  Basep may be nil.  runtime.libc.freebsd's readdir walks this buffer. }
+function getdirentries(Fd: Integer; Buf: Pointer; Count: Int64; Basep: Pointer): Int64;
 function mkdir(Path: PChar; Mode: Integer): Integer;
 function rmdir(Path: PChar): Integer;
 function unlink(Path: PChar): Integer;
@@ -189,6 +193,7 @@ const
   SYS_lseek         = 478;   { ino64 (legacy lseek = 199) }
   SYS_fstat         = 551;   { ino64 (legacy freebsd11_fstat = 189) }
   SYS_fstatat       = 552;   { ino64 (legacy freebsd11_fstatat = 493) }
+  SYS_getdirentries = 554;   { ino64 (legacy freebsd11_getdirentries = 196) }
   SYS_pipe2         = 542;   { pipe(2) legacy 42 deprecated }
   SYS_execve        = 59;
   SYS_sysarch       = 165;   { %fs-base setup for TLS (AMD64_SET_FSBASE) }
@@ -229,6 +234,19 @@ asm
     jae  .Lok_read
     negq %rax
 .Lok_read:
+    ret
+end;
+{ getdirentries(fd, buf, nbytes, basep) — 4-arg; arg4 (basep) arrives in %rcx
+  and must move to %r10 (the `syscall` insn clobbers %rcx). }
+function getdirentries(Fd: Integer; Buf: Pointer; Count: Int64; Basep: Pointer): Int64;
+  assembler; nostackframe;
+asm
+    movq %rcx, %r10          { basep -> arg4 }
+    movq $554, %rax          { SYS_getdirentries (ino64) }
+    syscall
+    jae  .Lok_getdirentries
+    negq %rax
+.Lok_getdirentries:
     ret
 end;
 
