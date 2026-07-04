@@ -31,7 +31,6 @@ end;
 procedure Walk(const Dir: string; Depth: Integer);
 var
   S:      TFileSearch;
-  Attr:   TFileAttrs;
   Indent: string;
   I:      Integer;
 begin
@@ -42,16 +41,13 @@ begin
   S := TFileSearch.Create(Dir + '/*');
   try
     while S.Next() do
-    begin
-      Attr := S.Attr;                 { read the set into a local before 'in' }
-      if faDirectory in Attr then
+      if S.IsDirectory() then
       begin
         WriteLn(Indent, S.Name, '/');
         Walk(Dir + '/' + S.Name, Depth + 1);
       end
       else
         WriteLn(Indent, S.Name, ' (', S.Size, ' bytes)');
-    end;
   finally
     S.Free();
   end;

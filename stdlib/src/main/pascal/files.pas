@@ -50,6 +50,14 @@ type
     Size: Int64;       { size in bytes (0 for directories) }
     Time: Int64;       { mtime, Unix epoch seconds (as FileAge) }
     Attr: TFileAttrs;
+
+    { Convenience attribute tests — prefer these to `faX in Entry.Attr` at the
+      call site: each reads Attr into a local before the `in`, which is both a
+      tidy API and a guard against a native-backend miscompile of set
+      membership on a field. }
+    function IsDirectory: Boolean;   { a sub-directory }
+    function IsSymLink:   Boolean;   { a symbolic link }
+    function IsSpecial:   Boolean;   { a FIFO, socket or char/block device }
   end;
 
   { TFileSearch — iterate the entries of one directory matching a glob.
@@ -101,6 +109,12 @@ type
     property Size: Int64      read GetSize;   { size in bytes (0 for directories) }
     property Time: Int64      read GetTime;   { mtime, Unix epoch seconds (as FileAge) }
     property Attr: TFileAttrs read GetAttr;
+
+    { Cursor attribute tests, for the `while S.Next do if S.IsDirectory` style —
+      the same helpers TFileEntry exposes, delegated to the current entry. }
+    function IsDirectory: Boolean;
+    function IsSymLink:   Boolean;
+    function IsSpecial:   Boolean;
   end;
 
 implementation
@@ -160,6 +174,30 @@ begin
   while (P < PLen) and (Pat[P] = BYTE_STAR) do
     P := P + 1;
   Result := P = PLen;
+end;
+
+{ TFileEntry attribute tests.  Each copies Attr into a local set before the
+  `in` test: reading it straight off the field (faX in Attr) is miscompiled by
+  the native backend, and the local also keeps the helper cheap and clear. }
+function TFileEntry.IsDirectory: Boolean;
+var A: TFileAttrs;
+begin
+  A := Attr;
+  Result := faDirectory in A;
+end;
+
+function TFileEntry.IsSymLink: Boolean;
+var A: TFileAttrs;
+begin
+  A := Attr;
+  Result := faSymLink in A;
+end;
+
+function TFileEntry.IsSpecial: Boolean;
+var A: TFileAttrs;
+begin
+  A := Attr;
+  Result := faSysFile in A;
 end;
 
 procedure TFileSearch.InitSearch(const APattern: string);
@@ -296,6 +334,27 @@ end;
 function TFileSearch.GetCurrent: TFileEntry;
 begin
   Result := FEntry;
+end;
+
+function TFileSearch.IsDirectory: Boolean;
+var A: TFileAttrs;
+begin
+  A := FEntry.Attr;
+  Result := faDirectory in A;
+end;
+
+function TFileSearch.IsSymLink: Boolean;
+var A: TFileAttrs;
+begin
+  A := FEntry.Attr;
+  Result := faSymLink in A;
+end;
+
+function TFileSearch.IsSpecial: Boolean;
+var A: TFileAttrs;
+begin
+  A := FEntry.Attr;
+  Result := faSysFile in A;
 end;
 
 function TFileSearch.GetEnumerator: TFileSearch;
